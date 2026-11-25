@@ -2,7 +2,7 @@
 
 `aiops/postgres/`
 
-## 무엇을
+## 구성
 
 - CloudNativePG `Cluster aiops-pg`, 이미지 `postgresql:18.3-system-trixie` (**pgvector 0.8.2 포함**).
 - 인스턴스 1개, `longhorn-single` 10Gi, requests 100m/256Mi, limit 1Gi.
@@ -14,7 +14,7 @@
 | `agent` | agent | LangGraph 체크포인트 (대화/조사 상태) |
 | `rag` | rag | 런북 임베딩 (`vector` 확장 활성) |
 
-## 왜
+## 설계 결정
 
 - 플랫폼 PostgreSQL(`storage/postgres-cluster`)과 분리: 테넌트가 플랫폼 DB 관리자 권한이나 장애를 공유하지 않게.
 - 서비스마다 DB 를 따로 두지 않고 하나의 클러스터에 DB 만 나눔: 2노드 홈랩 자원 절약. 계정은 DB 마다 분리.

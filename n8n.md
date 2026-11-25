@@ -2,18 +2,18 @@
 
 `aiops/n8n/`
 
-## 무엇을
+## 구성
 
 - `n8nio/n8n:2.49.6` (digest 고정, 설치 시점 `stable` 태그와 같은 이미지). replica 1, `Recreate`.
 - 상태는 전부 PostgreSQL `n8n` DB. Pod 디스크(emptyDir)는 캐시뿐이라 Pod 를 지워도 잃는 것이 없다.
 - UI: `http://n8n.ascode.click` (admin-gateway). 외부에서 쓰려면 Cloudflare Tunnel 에 `n8n.ascode.click → 192.168.123.202:80` 추가 필요.
 
-## 왜 n8n 인가
+## 역할
 
 - 에이전트(LLM)가 제안한 조치를 **사람이 Slack 에서 승인한 뒤에만** 실행하는 단계가 필요하다. 승인 대기, 타임아웃, 감사 로그를 코드보다 워크플로로 보는 편이 검토하기 쉽다.
 - Alertmanager webhook → 조사 시작, Slack 메시지/버튼, HTTP 호출을 노드 조합으로 만든다.
 
-## 설정과 이유
+## 주요 설정
 
 | 설정 | 값 | 이유 |
 |---|---|---|
