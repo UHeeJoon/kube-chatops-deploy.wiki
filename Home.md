@@ -1,7 +1,7 @@
 # kube-chatops-deploy
 
 > kube-chatops 의 **배포 매니페스트** 저장소. Argo CD 는 이 저장소의 `release` 브랜치만 읽어서 클러스터에 반영한다.
-> 기간 11-25 ~ 11-26 · Kubernetes, Argo CD, GitHub Actions, cosign, Cilium · 저장소 `UHeeJoon/kube-chatops-deploy`
+> 기간 11-25 ~ 진행 중 · Kubernetes, Argo CD, GitHub Actions, cosign, Cilium · 저장소 `UHeeJoon/kube-chatops-deploy`
 
 ## 이 저장소가 하는 일
 
@@ -41,14 +41,16 @@ flowchart LR
 
 자세한 내용은 [배포 규칙과 CI](배포-규칙과-CI).
 
-## 지금 떠 있는 것 (11-26)
+## 지금 떠 있는 것 (11-26, Day 3)
 
-Argo CD 앱 9개가 모두 Synced / Healthy 상태다.
+Argo CD 앱 12개가 모두 Synced / Healthy 상태다.
 
 - **데모 서비스** (`demo`): 일부러 장애를 낼 수 있는 주문 API 2개와, 여기에 계속 요청을 보내는 부하 생성기. AI 가 조사할 "장애 현장" 역할을 한다.
 - **AI 조사 에이전트** (`aiops`): 질문을 받으면 Claude 가 메트릭·로그·파드 상태를 찾아보고 원인을 정리하는 서비스.
 - **MCP 서버 3개** (`mcp`): 에이전트가 쓰는 읽기 전용 도구. 각각 Prometheus(메트릭), Loki(로그), 쿠버네티스 API 를 대신 조회한다.
-- **n8n** (`aiops`): Slack 승인 같은 업무 흐름을 그려서 실행하는 워크플로 도구. 지금은 설치까지 됐다.
+- **n8n** (`aiops`): Slack 질문 접수, AI 조사 요청, 감사 로그 워크플로 3개가 돌고 있다. 워크플로는 이 저장소의 ConfigMap 으로 배포된다.
+- **chat-gateway** (`aiops`): Slack 과 n8n 을 잇는 서비스. Slack 에 먼저 연결하는 방식이라 공개 주소가 필요 없다.
+- **알림 규칙** (`demo`): 오류율, 지연, 메모리, 재시작 알림 4개. 뜨면 Slack 알림 채널에 글이 올라오고 스레드에 AI 조사가 달린다.
 - **PostgreSQL** (`aiops`): n8n, 에이전트, RAG(문서 검색) 가 같이 쓰는 DB 클러스터.
 
 ## 읽는 순서
@@ -58,6 +60,7 @@ Argo CD 앱 9개가 모두 Synced / Healthy 상태다.
 3. [aiops PostgreSQL](aiops-PostgreSQL): 여러 서비스가 함께 쓰는 DB.
 4. [n8n](n8n): 사람 승인 단계를 맡을 워크플로 엔진.
 5. [mcp 와 agent](mcp-와-agent): AI 에이전트와 도구 서버를 안전하게 띄운 과정. 비밀 값, 네트워크 차단 검증 포함.
+6. [알림 연동](알림-연동): 장애 알림이 Slack 스레드의 자동 조사로 이어지는 경로와, 알림이 중간에 사라졌던 문제.
 
 ## 다른 위키
 
