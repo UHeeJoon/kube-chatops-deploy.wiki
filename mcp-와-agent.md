@@ -51,3 +51,15 @@ vault kv put secret/kube-chatops/agent api_token=$(openssl rand -hex 32)
 
 runAsNonRoot(10001), readOnlyRootFilesystem(+ /tmp emptyDir), capabilities drop ALL, seccomp RuntimeDefault.
 SA 토큰 자동 마운트는 mcp-k8s 만 (API 서버 호출용), 나머지는 `automountServiceAccountToken: false`.
+
+## Grafana 비용 대시보드
+
+`aiops/agent/dashboard.yaml` — ConfigMap, 라벨 `grafana_dashboard: "1"`. Grafana 사이드카가 **모든 ns** 에서 이 라벨을 읽어 넣는다 (homelab 변경 불필요).
+Grafana 에서 고쳐도 사이드카가 덮어쓰므로 이 파일에서 고친다. 데이터소스는 변수 `${datasource}`.
+
+| 행 | 패널 |
+|---|---|
+| 예산 | 오늘 사용액(KST), 일일 예산, 사용률 게이지(70/90%), 24시간 비용, 조사 1건 평균 비용, 프롬프트 캐시 적중률, 조사 수 |
+| 비용과 토큰 | 단계별(route/investigate/report) 시간당 비용, 토큰 종류별, 모델별(fallback 확인), 누적 사용액 vs 예산 |
+| 요청과 조사 | API 요청(401/429/500 포함), 조사 종료 이유(상한 도달 확인), 처리 시간 p95 |
+| MCP 도구 | 도구별 호출 수, MCP 서버 실행 p95, 도구 오류, 인증 실패, 입력 오류(범위 밖 요청) |
