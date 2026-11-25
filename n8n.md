@@ -1,37 +1,55 @@
 # n8n
 
-`aiops/n8n/`
+> AI 가 제안한 조치를 사람이 Slack 에서 승인한 뒤에만 실행하게 만들 워크플로 엔진. 파드를 지워도 잃을 것이 없도록 상태는 전부 DB 에 둔다.
+> 기간 11-25 · n8n 2.49.6, PostgreSQL, Vault, External Secrets Operator, Cilium · 경로 `aiops/n8n/`
 
-## 구성
+## 풀려는 문제
 
-- `n8nio/n8n:2.49.6` (digest 고정, 설치 시점 `stable` 태그와 같은 이미지). replica 1, `Recreate`.
-- 상태는 전부 PostgreSQL `n8n` DB. Pod 디스크(emptyDir)는 캐시뿐이라 Pod 를 지워도 잃는 것이 없다.
-- UI: `http://n8n.ascode.click` (admin-gateway). 외부에서 쓰려면 Cloudflare Tunnel 에 `n8n.ascode.click → 192.168.123.202:80` 추가 필요.
+AI 에이전트는 조사하고 "재시작하면 될 것 같다" 고 제안까지만 한다. 실제로 재시작하려면 사람이 승인해야 하고, 그 사이에 승인 대기, 시간 초과, 누가 언제 승인했는지 기록 같은 단계가 필요하다.
+이런 흐름을 코드로 짜면 검토하기 어렵다. n8n 은 "알림이 오면 → 에이전트 호출 → Slack 버튼 → 승인되면 실행" 같은 흐름을 블록(노드)을 이어서 그리는 도구라서, 흐름 자체를 눈으로 보고 검토할 수 있다.
 
-## 역할
+이 페이지는 n8n 을 클러스터에 안전하게 띄운 과정이다. 워크플로는 다음 단계(ChatOps)에서 만든다.
 
-- 에이전트(LLM)가 제안한 조치를 **사람이 Slack 에서 승인한 뒤에만** 실행하는 단계가 필요하다. 승인 대기, 타임아웃, 감사 로그를 코드보다 워크플로로 보는 편이 검토하기 쉽다.
-- Alertmanager webhook → 조사 시작, Slack 메시지/버튼, HTTP 호출을 노드 조합으로 만든다.
+## 동작 방식
 
-## 주요 설정
+```mermaid
+flowchart LR
+  AM[Alertmanager<br/>monitoring] -->|webhook| N[n8n]
+  GW[관리자 게이트웨이<br/>n8n.ascode.click] -->|UI| N
+  AI[aiops 내부 서비스] --> N
+  N --> PG[(aiops-pg<br/>n8n DB)]
+  N --> AG[agent]
+  N -->|443| SL[Slack 등 외부 HTTPS]
+  V[(Vault)] -->|ESO| K[암호화 키 Secret] --> N
+```
 
-| 설정 | 값 | 이유 |
-|---|---|---|
-| `N8N_ENCRYPTION_KEY` | Vault `secret/kube-chatops/n8n` → ExternalSecret `n8n` (테넌트 SecretStore `vault`) | n8n 이 DB 에 저장하는 자격 증명(Slack 토큰 등)을 암호화하는 키. 잃으면 저장된 자격 증명을 못 쓴다 → Vault 에 보관 |
-| DB 계정 | Secret `aiops-pg-n8n` | [aiops PostgreSQL](aiops-PostgreSQL) |
-| `N8N_SECURE_COOKIE=false` | | admin-gateway 가 HTTP. TLS 를 붙이면 지운다 |
-| `N8N_PROXY_HOPS=1` | | Gateway 뒤에 있으므로 클라이언트 IP 를 X-Forwarded-For 에서 읽음 |
-| `EXECUTIONS_DATA_PRUNE`, `MAX_AGE=336` | 14일 | 실행 기록이 DB 를 무한히 키우지 않게 |
-| 진단/버전 알림/개인화 끔 | | 외부 전송 최소화 |
-| `N8N_METRICS=true` | `/metrics` | ServiceMonitor 수집 |
-| 보안 | UID 1000, 읽기 전용 루트, `/home/node`와 `/tmp`만 emptyDir | 루트 파일시스템 변조 방지 |
-| 리소스 | requests 100m/384Mi, limit 1Gi | |
+n8n 이 저장하는 것(워크플로, 실행 기록, 자격 증명)은 모두 [aiops PostgreSQL](aiops-PostgreSQL) 의 `n8n` DB 에 들어간다. 파드 안 디스크는 캐시뿐이다.
 
-## 네트워크
+## 한 일
 
-- 들어옴: `aiops` 내부(chat-gateway 등), `monitoring`(Alertmanager webhook), Gateway (CiliumNetworkPolicy `fromEntities: [ingress]`).
-- 나감: `aiops` 내부(DB, agent), 외부 HTTPS(443, 사설 대역 제외 → Slack API 등). 다른 클러스터 ns 는 필요할 때 연다.
+**상태는 DB 에, 파드는 언제 지워도 되게.** 파드의 홈 디렉터리는 임시 디스크(emptyDir)로 두었다. 파드를 지워도 워크플로나 기록은 DB 에 남는다. replica 는 1개, 업데이트 방식은 `Recreate`(이전 파드를 먼저 내리고 새 파드를 올림)로 했다.
+
+**자격 증명 암호화 키를 Vault 에.** n8n 은 DB 에 저장하는 Slack 토큰 같은 자격 증명을 자체 키로 암호화한다. 이 키를 잃으면 저장된 자격 증명을 전부 다시 등록해야 한다. 그래서 키는 Vault 에 보관하고, ESO 가 Secret 으로 내려 주게 했다. ESO(External Secrets Operator)는 Vault 같은 외부 저장소의 값을 쿠버네티스 Secret 으로 옮겨 주는 도구다.
+
+**이미지를 해시로 고정.** `n8nio/n8n:2.49.6` 을 digest 로 고정했다. 설치하던 시점의 `stable` 태그와 같은 이미지다. 외부 이미지라도 태그가 나중에 바뀌어 다른 버전이 올라오는 일을 막는다.
+
+**게이트웨이 뒤에서 제대로 동작하게.** 관리 화면은 `n8n.ascode.click` 으로 연다. 게이트웨이 뒤에 있으니 실제 접속자 IP 를 `X-Forwarded-For` 헤더에서 읽도록 했다. 게이트웨이가 아직 HTTP 라서 보안 쿠키(HTTPS 전용 쿠키) 설정은 꺼 두었고, TLS 를 붙이면 다시 켠다.
+
+**기록이 끝없이 쌓이지 않게.** 실행 기록은 14일(336시간)이 지나면 지운다. 사용 통계 전송, 버전 알림 같은 외부 전송 기능은 껐다. 메트릭은 켜서 Prometheus 로 수집한다.
+
+**파일시스템과 네트워크 잠금.** 컨테이너 루트 파일시스템은 읽기 전용이고, `/home/node` 와 `/tmp` 만 쓸 수 있다. 들어오는 쪽은 `aiops` 내부, Alertmanager 가 있는 `monitoring`, 게이트웨이만 허용했다. 나가는 쪽은 `aiops` 내부(DB, 에이전트)와 외부 HTTPS(443)만 열었고, 사설 IP 대역은 제외했다. 클러스터 안 다른 네임스페이스는 필요해질 때 연다.
+
+## 결과
+
+- n8n 2.49.6 이 Synced / Healthy 로 떠 있고, 상태는 PostgreSQL `n8n` DB 에 저장된다.
+- 첫 기동 때 한 번 실패한 뒤(아래), 지금은 재시작 없이 돌고 있다.
 
 ## 겪은 문제
 
-- 첫 기동 CrashLoop: `ENOENT: mkdir '/home/node/.cache'`. 읽기 전용 루트에서 `.n8n`만 emptyDir 로 줬더니 정적 파일 캐시 디렉터리를 못 만듦 → `/home/node` 전체를 emptyDir 로.
+**첫 기동에서 계속 재시작됐다(CrashLoop).** 로그에 `ENOENT: mkdir '/home/node/.cache'` 가 찍혔다. 루트 파일시스템을 읽기 전용으로 두고 `~/.n8n` 폴더만 쓸 수 있게 열어 줬는데, n8n 이 정적 파일 캐시용으로 `~/.cache` 도 만들려 했던 것이다. 홈 디렉터리 `/home/node` 전체를 emptyDir 로 바꿔 해결했다.
+
+## 기술 선택
+
+- **승인 흐름을 코드가 아니라 워크플로로.** 승인 대기, 시간 초과, 감사 기록은 그림으로 보는 편이 검토하기 쉽다. 에이전트 코드는 조사와 제안만 맡고, 실행은 n8n 이 맡는다.
+
+외부에서 관리 화면에 접속하려면 Cloudflare Tunnel 에 `n8n.ascode.click` 경로를 따로 추가해야 한다.
