@@ -12,6 +12,10 @@
 | `demo/mcp-reader/` | kube-chatops-demo-mcp-reader | Role + RoleBinding: `mcp/mcp-k8s` SA 에 demo 읽기 권한 |
 | `aiops/agent/` | kube-chatops-aiops-agent | Deployment, Service, ServiceMonitor, ExternalSecret, NetworkPolicy, CNP(Anthropic FQDN) |
 
+![Argo CD 의 agent App](images/argocd-agent.png)
+
+agent App 한 개가 만드는 리소스: ConfigMap(대시보드), Service, Deployment → ReplicaSet → Pod, CNP(Anthropic), ExternalSecret → Secret, ServiceMonitor, NetworkPolicy. ReplicaSet 3개는 이미지가 세 번 바뀐 흔적이다.
+
 Role 이 `demo/` 에 있는 이유: Role 은 권한을 줄 네임스페이스(demo)에 있어야 하고, 배포 CI 가 "파일의 namespace = 폴더" 를 검사한다. ClusterRole 은 테넌트가 만들 수 없다.
 
 ## 비밀 값
@@ -25,16 +29,56 @@ Role 이 `demo/` 에 있는 이유: Role 은 권한을 줄 네임스페이스(de
 | (CNPG 생성) | | `aiops-pg-agent` | DB 계정 |
 
 agent 는 `envFrom: secretRef agent` 로 받는다 → ExternalSecret 의 `secretKey` 를 환경 변수 이름 그대로 지었다.
-토큰 생성 (사용자가 Vault 에서 실행, 값은 아무도 볼 필요 없음):
-
-```bash
-vault kv put secret/kube-chatops/mcp prometheus=$(openssl rand -hex 32) loki=$(openssl rand -hex 32) k8s=$(openssl rand -hex 32)
-vault kv put secret/kube-chatops/agent api_token=$(openssl rand -hex 32)
+```mermaid
+flowchart LR
+  V[(Vault<br/>secret/kube-chatops/mcp)] -->|ESO| S1[Secret mcp/mcp-loki<br/>token]
+  V -->|ESO| S2[Secret aiops/agent<br/>MCP_TOKEN_LOKI]
+  S1 --> P1[mcp-loki<br/>MCP_TOKEN]
+  S2 --> P2[agent]
+  P2 -->|Authorization: Bearer| P1
 ```
+
+같은 Vault 값이 두 ns 의 Secret 으로 따로 내려온다. 토큰을 바꾸면 양쪽 파드를 둘 다 재시작해야 한다.
+
+토큰 생성 (사용자가 Vault 파드에서 실행, 값은 아무도 볼 필요 없음).
+Vault 이미지에는 `openssl` 이 없다. 처음에 `$(openssl rand -hex 32)` 로 넣었다가 빈 값이 들어갔고, MCP 서버가 "토큰 32자 미만" 으로 시작을 거부했다 (의도한 동작). `/dev/urandom` 으로 만든다:
+
+```sh
+t() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+vault kv put secret/kube-chatops/mcp prometheus=$(t) loki=$(t) k8s=$(t)
+vault kv put secret/kube-chatops/agent api_token=$(t)
+```
+
+넣은 뒤 확인은 값이 아니라 **길이(64)와 해시 일치**만 본다 (agent 쪽과 MCP 쪽 Secret 의 sha256 이 같은지).
 
 `reloader.stakater.com/auto: "true"` 어노테이션을 미리 달아 두었다. Reloader 가 아직 클러스터에 없어서 지금은 토큰을 바꾸면 `kubectl rollout restart` 가 필요하다.
 
 ## 네트워크
+
+```mermaid
+flowchart LR
+  subgraph aiops
+    N8N[n8n] --> AG[agent]
+    AG --> PG[(aiops-pg)]
+  end
+  subgraph mcp
+    MP[mcp-prometheus]
+    ML[mcp-loki]
+    MK[mcp-k8s]
+  end
+  subgraph monitoring
+    PR[(prometheus)]
+    LO[(loki)]
+    TE[(tempo)]
+  end
+  AG -->|8080| MP & ML & MK
+  AG -->|4317| TE
+  AG -->|443 toFQDNs| AN[api.anthropic.com]
+  AG -.-x|차단| G[그 밖의 인터넷]
+  MP -->|9090| PR
+  ML -->|3100| LO
+  MK -->|toEntities| API[kube-apiserver]
+```
 
 | 대상 | 들어옴 | 나감 |
 |---|---|---|
@@ -46,6 +90,14 @@ vault kv put secret/kube-chatops/agent api_token=$(openssl rand -hex 32)
 - 메트릭 스크레이프(monitoring → 9090)와 DNS 는 테넌트 기준선 `platform-baseline` 이 허용한다.
 - monitoring 쪽 진입 허용은 homelab `tenant-kube-chatops-ingress` (Prometheus/Loki ← mcp, Tempo ← aiops).
 - `toFQDNs` 는 Cilium DNS 프록시가 kube-dns 응답을 보고 해당 이름의 IP 만 연다. 그래서 같은 CNP 에 DNS 규칙(`rules.dns.matchPattern "*"`)을 함께 둔다. IP 대역으로 열면 같은 CDN 의 다른 사이트까지 열린다.
+
+![Hubble 에서 본 aiops](images/hubble-aiops.png)
+
+agent 파드에서 일부러 google 로 연결을 시도하며 찍은 Hubble 화면. api.anthropic.com 은 열리고 www.google.com 쪽 선은 빨간색(dropped)이다. 같은 내용을 CLI 로 보면:
+
+```
+aiops/agent-7db5d5f99-8hfxk:53320 <> 142.251.157.119:443 (world) Policy denied DROPPED (TCP Flags: SYN)
+```
 
 ## 보안 설정 (모든 파드)
 
