@@ -1,7 +1,7 @@
 # mcp 와 agent 배포
 
-> AI 조사 에이전트와 그 에이전트가 쓰는 도구 서버 3개를, 토큰 없이는 부를 수 없고 정해진 곳 말고는 인터넷에 나갈 수 없게 띄웠다.
-> 기간 11-26 · Kubernetes, Cilium, Vault, External Secrets Operator, Argo CD, Grafana · 경로 `aiops/agent/`, `mcp/`, `demo/mcp-reader/`
+> AI 조사 에이전트와 그 에이전트가 쓰는 도구 서버를, 토큰 없이는 부를 수 없고 정해진 곳 말고는 인터넷에 나갈 수 없게 띄웠다. 도구 서버는 3개로 시작해 지금 6개다.
+> 기간 11-26 ~ 12-03 · Kubernetes, Cilium, Vault, External Secrets Operator, Argo CD, Grafana · 경로 `aiops/agent/`, `aiops/mcp-runbook/`, `mcp/`, `demo/mcp-reader/`
 
 ## 풀려는 문제
 
@@ -15,6 +15,8 @@ AI 가 클러스터 데이터를 읽는 구조라서, 배포할 때 세 가지�
 3. **권한은 필요한 만큼만.** 쿠버네티스를 읽는 도구도 `demo` 네임스페이스 읽기 권한만 갖는다.
 
 ## 동작 방식
+
+처음 배포한 날(11-26)의 모습이다. 그 뒤 늘어난 도구와 바뀐 점은 아래 "그 뒤 달라진 것" 에 있다.
 
 ```mermaid
 flowchart LR
@@ -80,7 +82,7 @@ vault kv put secret/kube-chatops/agent api_token=$(t)
 
 **나가는 길은 이름으로 열기.** agent 가 인터넷으로 나가는 곳은 `api.anthropic.com` 하나뿐이다. IP 대역으로 열면 같은 CDN 을 쓰는 다른 사이트까지 열린다. 그래서 Cilium 의 `toFQDNs` 규칙으로 도메인 이름 기준으로 열었다. Cilium 이 DNS 응답을 지켜보다가 그 이름에 해당하는 IP 만 통과시키는 방식이다. 그러려면 DNS 조회를 Cilium 이 볼 수 있어야 해서, 같은 정책에 DNS 규칙도 함께 넣었다.
 
-**들어오는 길도 좁게.** MCP 서버 3개는 `aiops` 네임스페이스에서 오는 8080 요청만 받는다. 각 서버가 나가는 곳도 자기 담당 시스템 하나뿐이다. agent 는 `aiops` 내부(n8n)에서만 요청을 받는다. 메트릭 수집과 DNS 는 플랫폼 공통 정책이 열어 주고, `monitoring` 쪽에서 들어오는 걸 허용하는 규칙은 homelab 저장소에 있다.
+**들어오는 길도 좁게.** MCP 서버 3개는 `aiops` 네임스페이스에서 오는 8080 요청만 받는다. 각 서버가 나가는 곳도 자기 담당 시스템 하나뿐이다. agent 는 n8n 에서만 요청을 받는다. 처음에는 `aiops` 네임스페이스 전체에 열려 있었는데, 11-28 검토에서 조사 API 를 부르는 것은 n8n 뿐이라는 걸 확인하고 n8n 파드로 좁혔다. 메트릭 수집과 DNS 는 플랫폼 공통 정책이 열어 주고, `monitoring` 쪽에서 들어오는 걸 허용하는 규칙은 homelab 저장소에 있다.
 
 **모든 파드 공통 보안 설정.** root 가 아닌 사용자(10001)로 실행하고, 루트 파일시스템은 읽기 전용(`/tmp` 만 쓰기 가능), 리눅스 권한(capabilities)은 전부 뺐다. 쿠버네티스 API 토큰은 API 를 실제로 부르는 mcp-k8s 에만 마운트하고 나머지는 끄게 했다.
 
@@ -96,7 +98,7 @@ vault kv put secret/kube-chatops/agent api_token=$(t)
 | 토큰 없이 agent·MCP 서버 호출 | 401 로 거절 |
 | `demo` 네임스페이스에서 mcp·agent 접근 | 막힘 |
 | agent 에서 나가는 연결 | 같은 ns 의 DB 말고는 api.anthropic.com, MCP 서버, Tempo 만 열림. google 은 차단(DROPPED) |
-| Argo CD 앱 5개 | 모두 Synced / Healthy |
+| Argo CD 앱 5개 (11-26 당시) | 모두 Synced / Healthy |
 
 ![Hubble 에서 본 aiops](images/hubble-aiops.png)
 
@@ -108,11 +110,25 @@ vault kv put secret/kube-chatops/agent api_token=$(t)
 aiops/agent-7db5d5f99-8hfxk:53320 <> 142.251.157.119:443 (world) Policy denied DROPPED (TCP Flags: SYN)
 ```
 
+## 그 뒤 달라진 것
+
+**도구가 6개로.** 폴더 규칙 덕분에 도구를 더하는 일은 매번 같은 모양이었다. 폴더 하나, 토큰 하나, 에이전트의 도구 목록에 한 줄이다.
+
+- **mcp-anomaly** (11-26, `mcp/mcp-anomaly/`): 이상 탐지 모델에 "지금 평소와 다른가" 를 묻는다. Prometheus 와 mlops 의 예측 서버로만 나간다([mlops](mlops)).
+- **mcp-runbook** (11-27, `aiops/mcp-runbook/`): 런북과 과거 사건을 찾는다. 이것만 `mcp` 가 아니라 `aiops` 에 있다. 클러스터 데이터를 읽는 다른 도구와 달리 DB 만 쓰고, 그 DB 계정의 Secret 이 `aiops` 에 있기 때문이다. 임베딩 모델과 런북이 이미지 안에 들어 있어 밖으로 나갈 일이 없고, 나가는 길은 DB 하나만 열었다. 에이전트와 같은 네임스페이스라 토큰은 Vault 를 거치지 않고 클러스터 안에서 생성해 둘이 같은 Secret 을 읽는다.
+- **KubeScope** (12-03): 이 저장소 밖의 서비스다. 리소스 상태와 변화, 원인 사슬을 읽기 전용으로 제공한다. 에이전트 쪽에서 한 일은 나가는 길을 열고, 파드에 `kubescope.io/mcp-client` 라벨을 붙이고(받는 쪽 정책이 이 라벨을 고른다), 토큰을 Secret 에 더한 것이다.
+
+**에이전트를 2개로, 요청은 대기열로.** 처음에는 n8n 이 에이전트를 부르고 조사가 끝날 때까지 기다렸다. 지금은 n8n 이 조사를 DB 대기열에 넣고, 에이전트가 끝나면 결과를 n8n 의 웹훅으로 돌려준다. 그래서 에이전트에서 n8n 으로 나가는 길이 하나 더 열렸다. 파드는 2개를 노드에 하나씩 둔다. 대기열에서 작업을 꺼낼 때 잠그기 때문에 둘이 같은 작업을 잡지 않고, 한 파드나 노드가 죽으면 남은 파드가 그 작업을 60초 뒤에 가져간다. 노드를 비울 때 둘이 함께 내려가지 않도록 PodDisruptionBudget 을 두었고, 내려갈 때는 진행 중인 조사를 끝낼 시간을 60초 준다.
+
+**조사 파이프라인 자체를 감시 (11-28).** 알림 → n8n → 에이전트 → Slack 가운데 하나가 멈추면 장애 알림이 조용히 사라진다. 그 사실을 같은 파이프라인으로 알릴 수는 없다. `aiops/agent/prometheusrule.yaml` 의 알림은 에이전트 조사를 거치지 않고 플랫폼 알림으로 바로 간다. 구성 요소가 멈췄는지, 하루 예산에 가까운지, 조사가 계속 실패하는지, 대기열이 밀리는지, 결과가 Slack 까지 못 갔는지를 본다.
+
+지금 agent 의 나가는 길은 DB, MCP 서버(`mcp` 네임스페이스와 mcp-runbook), n8n, Tempo, KubeScope, 그리고 인터넷에서는 여전히 `api.anthropic.com` 하나다.
+
 ## 겪은 문제
 
 **토큰이 빈 값으로 들어갔다.** 증상은 MCP 서버가 "토큰 32자 미만" 이라며 시작을 거부한 것이었다. 원인은 Vault 이미지에 `openssl` 이 없어서 `$(openssl rand -hex 32)` 가 빈 문자열이 된 것. `/dev/urandom` 과 `od` 로 만드는 방식으로 바꿨다. 짧은 토큰으로는 아예 뜨지 않게 해 둔 검사 덕분에, 빈 토큰으로 서비스가 열려 있는 상황은 생기지 않았다.
 
-**토큰을 바꾸면 양쪽 파드를 다 재시작해야 한다.** 같은 Vault 값이 두 네임스페이스의 Secret 으로 따로 내려오고, 파드는 시작할 때만 환경 변수를 읽는다. Secret 이 바뀌면 자동으로 재시작해 주는 Reloader 용 어노테이션(`reloader.stakater.com/auto`)을 미리 달아 두었지만, Reloader 가 아직 클러스터에 없다. 지금은 `kubectl rollout restart` 로 직접 재시작한다.
+**토큰을 바꾸면 양쪽 파드를 다 재시작해야 한다.** 같은 Vault 값이 두 네임스페이스의 Secret 으로 따로 내려오고, 파드는 시작할 때만 환경 변수를 읽는다. Secret 이 바뀌면 자동으로 재시작해 주는 Reloader 용 어노테이션(`reloader.stakater.com/auto`)을 미리 달아 두었지만, Reloader 는 12-04 에도 클러스터에 없다. 지금은 `kubectl rollout restart` 로 직접 재시작한다. chat-gateway 는 파드 어노테이션의 숫자를 올려 다시 띄우는 방식을 같이 쓴다.
 
 ## 기술 선택
 
