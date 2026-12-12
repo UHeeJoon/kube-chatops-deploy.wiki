@@ -1,7 +1,7 @@
 # mcp 와 agent 배포
 
-> AI 조사 에이전트와 그 에이전트가 쓰는 도구 서버를, 토큰 없이는 부를 수 없고 정해진 곳 말고는 인터넷에 나갈 수 없게 띄웠다. 도구 서버는 3개로 시작해 지금 6개다.
-> 기간 11-26 ~ 12-03 · Kubernetes, Cilium, Vault, External Secrets Operator, Argo CD, Grafana · 경로 `aiops/agent/`, `aiops/mcp-runbook/`, `mcp/`, `demo/mcp-reader/`
+> AI 조사 에이전트와 그 에이전트가 쓰는 도구 서버를, 토큰 없이는 부를 수 없고 정해진 곳 말고는 인터넷에 나갈 수 없게 띄웠다. 도구 서버는 3개로 시작해 6개까지 늘었고, 12-11 에 조회 서버 셋을 Rust 서버 하나로 합쳐 지금은 서버 4개(도구 묶음 6개)다.
+> 기간 11-26 ~ 12-12 · Kubernetes, Cilium, Vault, External Secrets Operator, Argo CD, Grafana · 경로 `aiops/agent/`, `aiops/mcp-runbook/`, `mcp/mcp-observe/`, `mcp/mcp-anomaly/`, `demo/mcp-reader/`
 
 ## 풀려는 문제
 
@@ -55,20 +55,20 @@ flowchart LR
 
 *agent 앱 하나가 만드는 리소스. 대시보드 ConfigMap, Service, Deployment → ReplicaSet → Pod, 네트워크 정책, ExternalSecret → Secret, ServiceMonitor. ReplicaSet 이 3개인 건 이미지가 세 번 바뀐 흔적이다.*
 
-**쿠버네티스 읽기 권한은 demo 에만.** mcp-k8s 는 쿠버네티스 API 를 읽어야 해서 서비스 계정(ServiceAccount)을 갖는다. 여기에 권한을 주는 Role 은 `mcp/` 가 아니라 `demo/mcp-reader/` 에 두었다. Role 은 권한을 받을 대상 네임스페이스(demo)에 있어야 하고, 배포 CI 가 "파일의 네임스페이스 = 폴더" 를 검사하기 때문이다. 클러스터 전체 권한(ClusterRole)은 테넌트가 만들 수 없다. 덕분에 mcp-k8s 는 demo 말고는 아무것도 못 본다.
+**쿠버네티스 읽기 권한은 demo 에만.** mcp-k8s(지금은 mcp-observe)는 쿠버네티스 API 를 읽어야 해서 서비스 계정(ServiceAccount)을 갖는다. 여기에 권한을 주는 Role 은 `mcp/` 가 아니라 `demo/mcp-reader/` 에 두었다. Role 은 권한을 받을 대상 네임스페이스(demo)에 있어야 하고, 배포 CI 가 "파일의 네임스페이스 = 폴더" 를 검사하기 때문이다. 클러스터 전체 권한(ClusterRole)은 테넌트가 만들 수 없다. 덕분에 쿠버네티스를 읽는 도구는 demo 말고는 아무것도 못 본다. 서버를 mcp-observe 로 바꿀 때도 이 Role 의 대상 계정 이름만 바꿨다. Secret, ConfigMap, 파드 로그, exec 권한은 처음부터 없다.
 
 **토큰은 Vault 에서, 같은 값을 양쪽으로.** MCP 서버는 토큰을 확인하는 쪽이고, agent 는 토큰을 보내는 쪽이다. 둘 다 같은 값을 알아야 한다. Vault 에 값을 하나 두고, ESO(External Secrets Operator, Vault 값을 쿠버네티스 Secret 으로 옮겨 주는 도구)가 두 네임스페이스에 각각 Secret 으로 내려 준다.
 
 ```mermaid
 flowchart LR
-  V[(Vault<br/>secret/kube-chatops/mcp)] -->|ESO| S1[Secret mcp/mcp-loki<br/>token]
-  V -->|ESO| S2[Secret aiops/agent<br/>MCP_TOKEN_LOKI]
-  S1 --> P1[mcp-loki<br/>MCP_TOKEN]
+  V[(Vault<br/>secret/kube-chatops/mcp)] -->|ESO| S1[Secret mcp/mcp-observe<br/>token]
+  V -->|ESO| S2[Secret aiops/agent<br/>MCP_TOKEN_LOKI 등]
+  S1 --> P1[mcp-observe<br/>MCP_TOKEN]
   S2 --> P2[agent]
   P2 -->|Authorization: Bearer| P1
 ```
 
-agent 의 Secret 에는 MCP 토큰 3개, n8n 이 agent 를 부를 때 쓰는 토큰, Anthropic API 키가 함께 들어 있다. Secret 의 키 이름을 환경 변수 이름과 똑같이 지어서, 파드가 Secret 전체를 그대로 환경 변수로 받는다. DB 비밀번호만은 Vault 가 아니라 클러스터 안에서 생성된다([aiops PostgreSQL](aiops-PostgreSQL)).
+agent 의 Secret 에는 MCP 토큰들, n8n 이 agent 를 부를 때 쓰는 토큰, Anthropic API 키가 함께 들어 있다. Secret 의 키 이름을 환경 변수 이름과 똑같이 지어서, 파드가 Secret 전체를 그대로 환경 변수로 받는다. DB 비밀번호만은 Vault 가 아니라 클러스터 안에서 생성된다([aiops PostgreSQL](aiops-PostgreSQL)).
 
 **토큰을 사람이 보지 않고 만들기.** 토큰은 Vault 파드 안에서 바로 만들어 넣었다. 처음엔 `$(openssl rand -hex 32)` 로 넣었는데, Vault 이미지에 `openssl` 이 없어서 빈 값이 들어갔다. MCP 서버가 "토큰이 32자 미만" 이라며 시작을 거부해서 바로 알아챘다(의도한 안전장치였다). 그래서 `/dev/urandom` 으로 만든다.
 
@@ -84,7 +84,7 @@ vault kv put secret/kube-chatops/agent api_token=$(t)
 
 **들어오는 길도 좁게.** MCP 서버 3개는 `aiops` 네임스페이스에서 오는 8080 요청만 받는다. 각 서버가 나가는 곳도 자기 담당 시스템 하나뿐이다. agent 는 n8n 에서만 요청을 받는다. 처음에는 `aiops` 네임스페이스 전체에 열려 있었는데, 11-28 검토에서 조사 API 를 부르는 것은 n8n 뿐이라는 걸 확인하고 n8n 파드로 좁혔다. 메트릭 수집과 DNS 는 플랫폼 공통 정책이 열어 주고, `monitoring` 쪽에서 들어오는 걸 허용하는 규칙은 homelab 저장소에 있다.
 
-**모든 파드 공통 보안 설정.** root 가 아닌 사용자(10001)로 실행하고, 루트 파일시스템은 읽기 전용(`/tmp` 만 쓰기 가능), 리눅스 권한(capabilities)은 전부 뺐다. 쿠버네티스 API 토큰은 API 를 실제로 부르는 mcp-k8s 에만 마운트하고 나머지는 끄게 했다.
+**모든 파드 공통 보안 설정.** root 가 아닌 사용자(10001)로 실행하고, 루트 파일시스템은 읽기 전용(`/tmp` 만 쓰기 가능), 리눅스 권한(capabilities)은 전부 뺐다. 쿠버네티스 API 토큰은 API 를 실제로 부르는 서버(지금은 mcp-observe)에만 마운트하고 나머지는 끄게 했다.
 
 **비용 대시보드도 같이 배포.** `aiops/agent/dashboard.yaml` 은 Grafana 대시보드를 담은 ConfigMap 이다. `grafana_dashboard: "1"` 라벨을 달면 Grafana 가 모든 네임스페이스에서 이 라벨을 찾아 자동으로 불러온다. 그래서 homelab 쪽은 고칠 필요가 없었다. 오늘 사용액과 예산 대비 비율, 조사 1건 평균 비용, 캐시 적중률, 단계별·모델별 비용, 401/429 응답 수, MCP 도구별 호출 수와 오류를 본다. Grafana 화면에서 고쳐도 다시 덮어써지므로 이 파일에서 고친다. 화면은 [에이전트](https://github.com/UHeeJoon/kube-chatops/wiki/에이전트) 페이지에 있다.
 
@@ -118,11 +118,34 @@ aiops/agent-7db5d5f99-8hfxk:53320 <> 142.251.157.119:443 (world) Policy denied D
 - **mcp-runbook** (11-27, `aiops/mcp-runbook/`): 런북과 과거 사건을 찾는다. 이것만 `mcp` 가 아니라 `aiops` 에 있다. 클러스터 데이터를 읽는 다른 도구와 달리 DB 만 쓰고, 그 DB 계정의 Secret 이 `aiops` 에 있기 때문이다. 임베딩 모델과 런북이 이미지 안에 들어 있어 밖으로 나갈 일이 없고, 나가는 길은 DB 하나만 열었다. 에이전트와 같은 네임스페이스라 토큰은 Vault 를 거치지 않고 클러스터 안에서 생성해 둘이 같은 Secret 을 읽는다.
 - **KubeScope** (12-03): 이 저장소 밖의 서비스다. 리소스 상태와 변화, 원인 사슬을 읽기 전용으로 제공한다. 에이전트 쪽에서 한 일은 나가는 길을 열고, 파드에 `kubescope.io/mcp-client` 라벨을 붙이고(받는 쪽 정책이 이 라벨을 고른다), 토큰을 Secret 에 더한 것이다.
 
+**조회 서버 셋을 Rust 서버 하나로 (12-11).** Prometheus, Loki, 쿠버네티스 API 를 읽는 서버 셋은 Python 으로 각각 떠 있었다. 하는 일은 HTTP 를 받아 다른 HTTP 를 부르는 것뿐인데, 셋이 합쳐 메모리 252Mi 를 썼다. `mcp/mcp-observe/` 는 같은 도구 12개를 Rust 서버 하나에 담고, 엔드포인트를 `/prometheus/mcp`, `/loki/mcp`, `/k8s/mcp` 로 나눴다. 에이전트 쪽은 MCP 서버 목록의 주소 셋만 바꿨고 도구 이름은 그대로라 프롬프트와 조사 기록이 이어진다.
+
+- 파드 2개를 노드에 나눠 두고 PodDisruptionBudget 을 붙였다. 메모리 한도 256Mi 는 Loki 응답 최대 16MiB 를 동시에 4개 다루는 경우로 잡았고, 1주 측정 뒤 줄인다.
+- 토큰은 셋에서 Vault 의 `observe` 하나로 줄었다. 에이전트는 같은 값을 세 이름(`MCP_TOKEN_PROMETHEUS`·`LOKI`·`K8S`)으로 받아, 에이전트 코드는 바뀌지 않았다.
+- 전환은 두 단계로 했다. 먼저 새 서버를 옛 서버 옆에 띄우고(#1), 에이전트를 옮긴 뒤(#2), 하루 지켜보고 옛 배포를 지웠다(#3). 옛 Argo CD 앱 셋과 Vault 의 옛 키 셋은 사람이 지웠고, 같은 Vault 경로를 읽는 ExternalSecret 4개가 모두 다시 동기화된 것을 확인했다.
+
+같은 때 mcp-runbook 은 임베딩 모델을 int8 로 바꾸고 추론 엔진의 메모리 아레나를 껐다. 메모리가 965Mi 에서 648Mi 로 줄었고, 검색 정확도(recall@3)는 0.98 로 기준을 지켰다.
+
 **에이전트를 2개로, 요청은 대기열로.** 처음에는 n8n 이 에이전트를 부르고 조사가 끝날 때까지 기다렸다. 지금은 n8n 이 조사를 DB 대기열에 넣고, 에이전트가 끝나면 결과를 n8n 의 웹훅으로 돌려준다. 그래서 에이전트에서 n8n 으로 나가는 길이 하나 더 열렸다. 파드는 2개를 노드에 하나씩 둔다. 대기열에서 작업을 꺼낼 때 잠그기 때문에 둘이 같은 작업을 잡지 않고, 한 파드나 노드가 죽으면 남은 파드가 그 작업을 60초 뒤에 가져간다. 노드를 비울 때 둘이 함께 내려가지 않도록 PodDisruptionBudget 을 두었고, 내려갈 때는 진행 중인 조사를 끝낼 시간을 60초 준다.
 
 **조사 파이프라인 자체를 감시 (11-28).** 알림 → n8n → 에이전트 → Slack 가운데 하나가 멈추면 장애 알림이 조용히 사라진다. 그 사실을 같은 파이프라인으로 알릴 수는 없다. `aiops/agent/prometheusrule.yaml` 의 알림은 에이전트 조사를 거치지 않고 플랫폼 알림으로 바로 간다. 구성 요소가 멈췄는지, 하루 예산에 가까운지, 조사가 계속 실패하는지, 대기열이 밀리는지, 결과가 Slack 까지 못 갔는지를 본다.
 
-지금 agent 의 나가는 길은 DB, MCP 서버(`mcp` 네임스페이스와 mcp-runbook), n8n, Tempo, KubeScope, 그리고 인터넷에서는 여전히 `api.anthropic.com` 하나다.
+지금 agent 의 나가는 길은 DB, MCP 서버(`mcp` 네임스페이스의 mcp-observe·mcp-anomaly 와 mcp-runbook), n8n, Tempo, KubeScope, 그리고 인터넷에서는 여전히 `api.anthropic.com` 하나다.
+
+| 지금 도구 서버 | 네임스페이스 | 읽는 곳 |
+|---|---|---|
+| mcp-observe (`prometheus`, `loki`, `k8s`) | mcp | Prometheus, Loki, kube-apiserver(demo 읽기) |
+| mcp-anomaly | mcp | Prometheus, 이상 탐지 예측 서버 |
+| mcp-runbook | aiops | 런북 DB |
+| KubeScope | kubescope | 리소스 변화·원인 사슬 (이 저장소 밖) |
+
+전환 전후를 같은 지표로 비교했다(12-11, 각 하루).
+
+| | 옛 서버 셋 | mcp-observe |
+|---|---|---|
+| 메모리 | 합계 252Mi | 파드당 3~5Mi |
+| p95 응답 | Prometheus 0.048초, 파드 상태 0.168초, Loki 0.05~0.09초 | 모든 도구 0.05초 미만 |
+| 오류 | 0 | 0 (전환 뒤 4.5시간 47건 모두 성공) |
 
 ## 겪은 문제
 

@@ -1,7 +1,7 @@
 # demo
 
 > AI 가 조사할 "장애 현장". 일부러 느려지거나 에러를 내거나 메모리가 새는 주문 API 와, 여기에 쉬지 않고 요청을 보내는 부하 생성기.
-> 기간 11-25, 이후 보강 · Kubernetes, NetworkPolicy, Prometheus ServiceMonitor · 경로 `demo/demo-app/`, `demo/load-gen/`
+> 기간 11-25, 12-05 보강 · Kubernetes, NetworkPolicy, Prometheus ServiceMonitor · 경로 `demo/demo-app/`, `demo/load-gen/`
 
 ## 풀려는 문제
 
@@ -43,14 +43,14 @@ flowchart LR
 
 **런타임 보호에 참여 (12-04).** demo-app, load-gen, waf 의 파드 템플릿에 `kube-chatops.io/runtime-guard: enforce` 라벨을 붙였다. 이 파드 안에서 curl·wget 같은 내려받기·정찰 도구나 패키지 관리자가 실행되면 커널에서 그 프로세스가 종료된다. 세 서비스 모두 평소에 그런 프로그램을 실행할 일이 없다. 두 선언의 뜻과 쓰는 법은 [새 워크로드 올리기](새-워크로드-올리기).
 
-**요청 급감 장애용 조종 포트.** load-gen 에는 9101 포트가 하나 더 있다. 요청을 갑자기 줄이는 장애를 넣는 용도이고, Service 로 내놓지 않아 `kubectl exec` 로 파드 안에서만 부른다.
+**요청 급감 장애용 조종 포트.** load-gen 에는 9101 포트가 하나 더 있다. 요청을 갑자기 줄이는 장애를 넣는 용도다. 처음에는 `kubectl exec` 로 파드 안에서만 불렀고, 12-05 부터는 attack-runner 가 요청 급감 시나리오 회차에 부른다. 받는 쪽 정책이 이 포트를 attack-runner 파드에만 연다.
 
 **이미지는 자동 갱신.** 이미지 주소는 해시(digest)로 고정돼 있고, kube-chatops 저장소에서 코드가 바뀌면 그쪽 CI 가 새 해시로 바꿔 커밋한다. 흐름은 [배포 규칙과 CI](배포-규칙과-CI).
 
 ## 결과
 
 - 배포 후 메트릭 수집이 바로 시작됐다. 평소 상태는 약 7 rps, 응답 시간 p95 약 10ms 였다.
-- 11-26 기준 demo-app 2개는 kube-master 와 kube-worker 에 하나씩, load-gen 1개가 떠 있었다. 지금은 여기에 waf 2개와 attack-lab 3개가 더해져 demo 의 Argo CD 앱은 7개다.
+- 11-26 기준 demo-app 2개는 kube-master 와 kube-worker 에 하나씩, load-gen 1개가 떠 있었다. 지금은 여기에 waf 2개, attack-lab 3개, 3시간마다 공격을 하는 attack-runner 가 더해져 demo 의 Argo CD 앱은 8개다. 이 앱들이 매일 실제 공격과 장애를 만들어 조사 파이프라인 전체를 돌린다([demo 보안](demo-보안)).
 - 이 앱에 에러 30%, 지연 800ms 를 넣고 에이전트에게 조사시킨 결과는 [kube-chatops 위키의 에이전트](https://github.com/UHeeJoon/kube-chatops/wiki/에이전트) 페이지에 있다.
 - 보안 확인: `demo` 네임스페이스에서는 `mcp`, `aiops` 의 에이전트와 MCP 서버에 접근할 수 없다. 장애 현장이 조사 도구를 건드리지 못하게 한 것이다.
 

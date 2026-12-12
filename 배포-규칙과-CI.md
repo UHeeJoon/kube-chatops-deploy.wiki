@@ -1,7 +1,7 @@
 # 배포 규칙과 CI
 
 > 폴더 하나를 만들면 앱 하나가 배포되고, 규칙을 어기거나 서명이 없는 이미지는 CI 에서 막히는 배포 저장소.
-> 기간 11-25, 12-03 보강 · GitHub Actions, Argo CD ApplicationSet, cosign, gitleaks, yq, Kyverno · 경로 `.github/workflows/ci.yml`, `scripts/`
+> 기간 11-25, 12-03·12-10 보강 · GitHub Actions, Argo CD ApplicationSet, cosign, gitleaks, yq, Kyverno · 경로 `.github/workflows/ci.yml`, `scripts/`
 
 ## 풀려는 문제
 
@@ -26,7 +26,7 @@ flowchart LR
 
 `main` 에 push 하면 검사 세 개가 동시에 돈다. 셋 다 통과해야 `promote` 단계가 `main` 을 그대로 `release` 로 옮긴다(fast-forward). Argo CD 는 `release` 만 보기 때문에, 검사를 통과하지 못한 커밋은 클러스터에 닿지 않는다. PR 에서는 검사만 돌고 승격은 하지 않는다.
 
-`main` 에 커밋을 올리는 주체는 셋이다. 사람, 소스 저장소 CI(이미지가 새로 빌드되면 digest 만 바꾼 커밋), 그리고 n8n(Slack 에서 승인된 증설·롤백·모델 승격). 누가 올렸든 같은 검사를 지나야 `release` 에 닿는다.
+`main` 에 커밋을 올리는 주체는 셋이다. 사람(12-11 부터는 PR 을 머지), 소스 저장소 CI(이미지가 새로 빌드되면 digest 만 바꾼 커밋), 그리고 chat-gateway 의 GitHub App(Slack 에서 승인된 증설·롤백·모델 승격). 누가 올렸든 같은 검사를 지나야 `release` 에 닿는다.
 
 ## 한 일
 
@@ -46,6 +46,8 @@ flowchart LR
 
 **CI 가 쓰는 액션도 고정 (12-03).** 검사를 맡은 CI 가 남의 코드를 `@v4` 같은 태그로 불러오면, 그 태그가 바뀌는 순간 검사 자체가 바뀐다. 쓰는 액션(checkout, gitleaks, cosign-installer)을 모두 커밋 해시로 고정했다.
 
+**알림 규칙의 글 칸 검사 (12-10).** Slack 으로 가는 warning·critical 알림 규칙에 `title`(글 머리)과 `action`(할 일) 어노테이션이 없으면 실패한다. 조사 경로(`kube_chatops: "true"`)의 규칙은 n8n 이 따로 다뤄 뺀다. 알림 글이 규칙 이름과 영어 요약만으로 나가는 일을 커밋 시점에 막는다([알림 연동](알림-연동)).
+
 **비밀 값 유출 검사.** gitleaks 로 커밋 전체 기록에서 토큰이나 비밀번호처럼 보이는 문자열을 찾는다. 이 저장소에는 비밀 값 자체를 두지 않고, Vault 에서 가져오라는 설정(ExternalSecret)만 둔다.
 
 **release 는 승격 단계만 쓸 수 있게.** `release` 브랜치는 GitHub Ruleset 으로 보호하고, 승격 단계만 전용 deploy key 로 push 한다. 소스 저장소의 bump 도 별도 deploy key 로 `main` 에 push 하기 때문에, 자동 bump 역시 같은 검사를 다시 거친다.
@@ -56,8 +58,8 @@ flowchart LR
 
 ## 결과
 
-- 지금(12-04) Argo CD 앱 21개가 모두 Synced / Healthy 다. 처음 9개에서 시작해 폴더를 더하는 것만으로 늘었고, 그동안 homelab 의 ApplicationSet 은 고치지 않았다.
-- 커밋 192개 가운데 71개가 소스 저장소 CI 가 올린 자동 갱신이다. `chore(agent mcp-loki mcp-prometheus mcp-runbook): 이미지 갱신 619f9b3` 처럼 공통 라이브러리가 바뀌면 이미지 여러 개가 한 커밋으로 같이 올라온다. 커밋 제목 끝의 해시는 소스 저장소의 커밋이라, 어떤 코드 변경이 배포됐는지 바로 따라갈 수 있다.
+- 지금(12-12) Argo CD 앱 21개가 모두 Synced / Healthy 다. 처음 9개에서 시작해 폴더를 더하는 것만으로 24개까지 늘었고, 폴더를 지우는 것으로 셋이 줄었다. 그동안 homelab 의 ApplicationSet 은 고치지 않았다.
+- 커밋 259개 가운데 96개가 소스 저장소 CI 가 올린 자동 갱신이다. `chore(agent mcp-loki mcp-prometheus mcp-runbook): 이미지 갱신 619f9b3` 처럼 공통 라이브러리가 바뀌면 이미지 여러 개가 한 커밋으로 같이 올라온다. 커밋 제목 끝의 해시는 소스 저장소의 커밋이라, 어떤 코드 변경이 배포됐는지 바로 따라갈 수 있다.
 - 자체 이미지는 전부 cosign 서명 검증을 지나 배포됐고, 12-03 에 클러스터 쪽 검사를 거절로 올릴 때 위반은 0 이었다.
 
 ## 겪은 문제
@@ -67,6 +69,8 @@ flowchart LR
 **digest 정책을 거절로 올린 날 DB 가 11분 멈췄다 (12-03).** aiops PostgreSQL 에 백업 플러그인을 켰더니, 플러그인이 DB 파드에 넣는 사이드카 이미지가 태그뿐이라 Kyverno 의 digest 정책에 걸려 파드가 만들어지지 않았다. 매니페스트의 dry-run 은 통과했는데, 파드는 오퍼레이터가 나중에 만들기 때문에 검사가 그때 일어났다. 다른 네임스페이스에서 같은 사이드카가 잘 돌던 것만 보고 괜찮다고 여긴 것이 원인이다. 이 저장소에 직접 적지 않는 이미지(오퍼레이터가 넣는 사이드카, init)도 미리 찾아 digest 를 확인하고, 파드 모양으로 서버 dry-run 을 해 본 뒤 적용한다. 자세한 경과는 [aiops PostgreSQL](aiops-PostgreSQL).
 
 **push 했는데 CI 가 돌지 않았다 (12-03).** `main` 에 올린 커밋의 push 이벤트가 GitHub Actions 에 오지 않아 승격이 멈춰 있었다. 빈 커밋을 하나 더 올려 다시 돌렸다. 승격이 CI 에 달려 있으니, push 뒤에는 CI 가 시작됐는지까지 본다.
+
+**폴더를 지워도 앱이 남았다 (12-12).** 옛 MCP 서버 셋의 폴더를 지웠는데 Argo CD 앱 셋과 클러스터의 리소스가 그대로 남았다. homelab 의 ApplicationSet 이 앱을 만들고 고치기만 하고 지우지는 않게(`create-update`), 앱을 지워도 리소스는 남기게(`preserveResourcesOnDeletion`) 설정돼 있기 때문이다. 폴더를 잘못 지워 서비스가 통째로 사라지는 일을 막는 설정이라 그대로 두고, 앱과 리소스는 사람이 확인하며 지웠다. 폴더를 지우는 PR 에는 지울 앱·리소스 목록을 함께 적는다.
 
 ## 기술 선택
 
