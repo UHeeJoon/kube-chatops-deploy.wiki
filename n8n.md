@@ -1,7 +1,7 @@
 # n8n
 
 > AI 가 제안한 조치를 사람이 Slack 에서 승인한 뒤에만 실행하게 만드는 워크플로 엔진. 파드를 지워도 잃을 것이 없도록 상태는 전부 DB 에 둔다.
-> 기간 11-25 ~ 12-12 · n8n 2.49.6, PostgreSQL, Vault, External Secrets Operator, Cilium · 경로 `aiops/n8n/`, `scripts/gen-n8n-workflows.py`
+> 기간 11-25 ~ 12-14 · n8n 2.49.6, PostgreSQL, Vault, External Secrets Operator, Cilium · 경로 `aiops/n8n/`, `scripts/gen-n8n-workflows.py`
 
 ## 풀려는 문제
 
@@ -21,6 +21,8 @@ flowchart LR
   N --> PG[(aiops-pg<br/>n8n DB)]
   N <-->|조사 요청 / 결과| AG[agent]
   CG -->|저장소 연결로 대신 호출| GH[api.github.com]
+  CG -->|조사 결과 · 조치 카드| KS[KubeScope 채널]
+  AG -->|수정안 진행 이벤트<br/>/webhook/fix-event| N
   N -->|조치·워크플로 제출| API[kube-apiserver]
   N --> MF[MLflow · 예측 서버]
   V[(Vault)] -->|ESO| K[암호화 키 Secret] --> N
@@ -85,13 +87,13 @@ flowchart LR
 
 **나가는 길을 GitHub 하나로 좁힘 (12-03).** 처음에는 나가는 쪽을 외부 HTTPS(443) 전체로 열어 두었다. Slack 을 n8n 이 직접 부를 줄 알았기 때문인데, 실제로는 chat-gateway 가 Slack 을 맡는다. 그 사이 n8n 은 GitHub 토큰과 쿠버네티스 조치 계정 토큰을 함께 쥐게 됐다. 아무 곳에나 나갈 수 있으면 그 토큰이 흘러 나갈 길이 된다. 이 변경으로 외부는 `api.github.com` 하나만 이름으로 열리게 됐다. 12-04 에는 그 하나도 닫았다. GitHub 에 쓰는 일(증설·롤백·모델 승격 커밋, 정책 제안 PR)을 chat-gateway 의 [저장소 연결](https://github.com/UHeeJoon/kube-chatops/wiki/저장소-연결)이 대신 하게 되면서 n8n 에는 GitHub 토큰도, 밖으로 나가는 길도 없다.
 
-**GitHub 에는 사람 토큰 대신 앱으로 (12-05).** 저장소 연결을 맡은 chat-gateway 는 처음에 fine-grained 개인 토큰을 썼다. 토큰은 만든 사람의 이름으로 쓰고, 기한이 지나면 사람이 다시 만들어야 한다. 지금은 GitHub App 으로 인증한다. 앱은 연결할 저장소 셋(kube-chatops-deploy, homelab, kube-chatops)에만 설치했고 권한은 Contents·Pull requests 읽기·쓰기뿐이다. 앱 ID 와 비밀 키는 Vault 에 두고 ExternalSecret `chat-gateway-github-app`(`aiops/chat-gateway/externalsecret.yaml`)이 Secret 으로 내려 준다. 어떤 저장소의 어떤 파일에 쓸 수 있는지는 `aiops/chat-gateway/repos.yaml` 의 목록이 정한다. 모델 승격은 `inferenceservice.yaml` 한 파일에만 바로 커밋, 워크로드 증설·롤백은 `aiops`·`mcp`·`security`·CI 폴더를 뺀 매니페스트에만, 정책 제안은 homelab 에 PR 로만 쓸 수 있다. 그 뒤 승격 커밋과 정책 PR 의 작성자는 `kube-chatops-8dd0b9[bot]` 이다. 클러스터 안으로는 `aiops` 내부, mlops 의 MLflow 와 예측 서버, 그리고 kube-apiserver 로만 나간다.
+**GitHub 에는 사람 토큰 대신 앱으로 (12-05).** 저장소 연결을 맡은 chat-gateway 는 처음에 fine-grained 개인 토큰을 썼다. 토큰은 만든 사람의 이름으로 쓰고, 기한이 지나면 사람이 다시 만들어야 한다. 지금은 GitHub App 으로 인증한다. 앱은 연결할 저장소에만 설치했고 권한은 Contents·Pull requests 읽기·쓰기뿐이다. 앱 ID 와 비밀 키는 Vault 에 두고 ExternalSecret `chat-gateway-github-app`(`aiops/chat-gateway/externalsecret.yaml`)이 Secret 으로 내려 준다. 어떤 저장소의 어떤 파일에 쓸 수 있는지는 `aiops/chat-gateway/repos.yaml` 의 목록이 정한다. 모델 승격은 `inferenceservice.yaml` 한 파일에만 바로 커밋, 워크로드 증설·롤백은 `aiops`·`mcp`·`security`·CI 폴더를 뺀 매니페스트에만, 정책 제안은 homelab 에 PR 로만 쓸 수 있다. 그 뒤 승격 커밋과 정책 PR 의 작성자는 `kube-chatops-8dd0b9[bot]` 이다. 12-13 부터 에이전트도 같은 앱으로 수정안 PR 을 올리지만, n8n 과 다른 토큰을 받아 `fix/` 브랜치에만 쓴다([수정안 배포 권한](수정안-배포-권한)). 클러스터 안으로는 `aiops` 내부, mlops 의 MLflow 와 예측 서버, 그리고 kube-apiserver 로만 나간다.
 
 ## 결과
 
 - n8n 2.49.6 이 Synced / Healthy 로 떠 있고, 상태는 PostgreSQL `n8n` DB 에 저장된다.
 - 첫 기동 때 한 번 실패한 뒤(아래), 지금은 재시작 없이 돌고 있다.
-- 워크플로가 배포 때마다 자동으로 등록·게시된다. 3개로 시작해 지금 8개다. 12-05 ~ 12-12 사이 워크플로 갱신 배포가 16번 있었고, 매번 그때의 7개 모두 게시됐다. 마지막은 알림 글을 블록 모양으로 바꾼 12-12 배포(`workflows-sha 316599628db4606e`)다.
+- 워크플로가 배포 때마다 자동으로 등록·게시된다. 3개로 시작해 12-13 에 WF-07 이 더해져 지금 8개다. 12-05 ~ 12-12 사이 워크플로 갱신 배포가 16번 있었고, 매번 그때의 7개 모두 게시됐다. 12-13 ~ 12-14 에는 수정안 진행 글과 격리 버튼, API 사용 한도 안내로 더 갱신됐고, 지금 배포된 것은 `workflows-sha e3a91ddbef46f4f6` 이다.
 - 자격 증명 7개(HTTP 헤더 5개, 쿠버네티스 조치 계정 2개)가 전부 Secret 과 TokenRequest 에서 만들어진다. 화면에서 사람이 토큰을 붙여 넣는 단계가 없다.
 
 ## 겪은 문제
@@ -108,6 +110,8 @@ flowchart LR
 **스크립트 문법 오류 하나로 n8n 전체가 약 20분 멈췄다 (12-03).** 조치 계정 토큰을 받는 스크립트를 ConfigMap 에 넣어 올렸는데 문법 오류가 있었다. n8n 은 `Recreate` 라 이전 파드를 먼저 내리고, 새 파드는 init 컨테이너가 끝나야 뜬다. init 이 실패하자 n8n 이 통째로 사라졌고, 알림 조사와 Slack 버튼이 모두 멈췄다. 고치는 과정에서 하나를 더 배웠다. 토큰을 n8n 파드에 묶어(파드가 사라지면 토큰도 무효) 발급하려 했는데 API 서버가 거절했다. 파드에 묶을 수 있는 것은 그 파드 자신의 ServiceAccount 토큰뿐이고, 다른 계정의 토큰은 묶을 수 없다. 그래서 묶지 않은 24시간짜리로 하고 1시간마다 갈아 끼운다.
 
 고친 것은 세 가지다. 스크립트는 올리기 전에 `node --check` 와 로컬 실행으로 확인한다. init 에서 토큰 받기가 실패해도 n8n 본체는 뜨게 했다(갱신 컨테이너가 5분 뒤 다시 시도한다). 그리고 거절당했을 때 API 서버가 준 이유를 로그에 남긴다. 처음에는 실패했다는 사실만 찍혀서 원인을 찾는 데 시간이 걸렸다.
+
+**수정안 진행 이벤트가 500 을 냈다 (12-14).** 수정안 루프 운영 시험에서 에이전트가 보낸 진행 이벤트 일부를 WF-07 이 500 으로 돌려보냈다. diff 가 없는 이벤트에서 조건 노드의 거짓 쪽이 마지막 노드가 되어 응답할 것이 없었다. 워크플로를 고쳐 다시 배포했다(#25). 워크플로 갱신은 파드 교체라, 고친 내용은 1~2분 뒤 n8n 이 다시 떠야 반영된다.
 
 **정책 제안 카드가 하나만 갔다 (12-06).** 정책 제안 학습이 제안 2개를 보냈고 n8n 도 200 으로 받았는데, Slack 에는 카드 하나만 올라왔다. 카드를 정리하는 노드가 들어온 항목 가운데 첫 번째만 넘기고 있었다. 모든 항목을 넘기게 고쳤고, 같은 모양이던 WF-04 의 노드도 함께 고쳤다. 감사 기록도 카드마다 남는다.
 

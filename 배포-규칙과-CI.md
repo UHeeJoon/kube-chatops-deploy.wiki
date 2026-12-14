@@ -1,7 +1,7 @@
 # 배포 규칙과 CI
 
 > 폴더 하나를 만들면 앱 하나가 배포되고, 규칙을 어기거나 서명이 없는 이미지는 CI 에서 막히는 배포 저장소.
-> 기간 11-25, 12-03·12-10 보강 · GitHub Actions, Argo CD ApplicationSet, cosign, gitleaks, yq, Kyverno · 경로 `.github/workflows/ci.yml`, `scripts/`
+> 기간 11-25, 12-03·12-10·12-13 보강 · GitHub Actions, Argo CD ApplicationSet, cosign, gitleaks, yq, Kyverno · 경로 `.github/workflows/ci.yml`, `scripts/`
 
 ## 풀려는 문제
 
@@ -17,16 +17,20 @@
 
 ```mermaid
 flowchart LR
-  M[main 에 push] --> SS[secret-scan<br/>gitleaks]
-  M --> VA[validate<br/>파일 형식·폴더 규칙·권한·digest]
+  M[main push] --> SS[secret-scan<br/>gitleaks]
+  F["fix/** push · PR"] --> SS
+  M --> VA[validate<br/>형식 · 폴더 규칙 · 권한<br/>알림 칸 · digest]
+  F --> VA
   M --> VE[verify<br/>cosign 서명 검증]
-  SS & VA & VE --> PR[promote<br/>main 을 release 로]
-  PR --> AR[Argo CD 가 release 를 읽어 반영]
+  F --> VE
+  SS & VA & VE -->|main 일 때만| PR["promote<br/>environment: promote"]
+  PR -->|fast-forward| REL[release]
+  REL --> AR[Argo CD 가 반영]
 ```
 
-`main` 에 push 하면 검사 세 개가 동시에 돈다. 셋 다 통과해야 `promote` 단계가 `main` 을 그대로 `release` 로 옮긴다(fast-forward). Argo CD 는 `release` 만 보기 때문에, 검사를 통과하지 못한 커밋은 클러스터에 닿지 않는다. PR 에서는 검사만 돌고 승격은 하지 않는다.
+`main` 에 push 하면 검사 세 개가 동시에 돈다. 셋 다 통과해야 `promote` 단계가 `main` 을 그대로 `release` 로 옮긴다(fast-forward). Argo CD 는 `release` 만 보기 때문에, 검사를 통과하지 못한 커밋은 클러스터에 닿지 않는다. PR 과 `fix/**` 브랜치에서는 검사만 돌고 승격은 하지 않는다.
 
-`main` 에 커밋을 올리는 주체는 셋이다. 사람(12-11 부터는 PR 을 머지), 소스 저장소 CI(이미지가 새로 빌드되면 digest 만 바꾼 커밋), 그리고 chat-gateway 의 GitHub App(Slack 에서 승인된 증설·롤백·모델 승격). 누가 올렸든 같은 검사를 지나야 `release` 에 닿는다.
+`main` 에 커밋을 올리는 주체는 셋이다. 사람(12-11 부터는 PR 을 머지), 소스 저장소 CI(이미지가 새로 빌드되면 digest 만 바꾼 커밋), 그리고 chat-gateway 의 GitHub App(Slack 에서 승인된 증설·롤백·모델 승격). 에이전트의 장애 수정안은 App 이 `fix/` 브랜치에 올리고 PR 을 열지만, 병합은 사람이 한다([수정안 배포 권한](수정안-배포-권한)). 누가 올렸든 같은 검사를 지나야 `release` 에 닿는다.
 
 ## 한 일
 
@@ -50,7 +54,7 @@ flowchart LR
 
 **비밀 값 유출 검사.** gitleaks 로 커밋 전체 기록에서 토큰이나 비밀번호처럼 보이는 문자열을 찾는다. 이 저장소에는 비밀 값 자체를 두지 않고, Vault 에서 가져오라는 설정(ExternalSecret)만 둔다.
 
-**release 는 승격 단계만 쓸 수 있게.** `release` 브랜치는 GitHub Ruleset 으로 보호하고, 승격 단계만 전용 deploy key 로 push 한다. 소스 저장소의 bump 도 별도 deploy key 로 `main` 에 push 하기 때문에, 자동 bump 역시 같은 검사를 다시 거친다.
+**release 는 승격 단계만 쓸 수 있게 (12-13 environment).** `release` 브랜치는 GitHub Ruleset 으로 보호하고, 승격 단계만 전용 deploy key 로 push 한다. 이 키는 저장소 비밀이 아니라 environment `promote` 의 비밀이고, 이 environment 는 `main` 브랜치에서만 쓸 수 있다. 저장소 비밀은 어느 브랜치의 워크플로에서나 꺼낼 수 있어서, `fix/` 브랜치 CI 를 열기 전에 옮겼다. 소스 저장소의 bump 도 그쪽 environment `deploy-bump` 의 키로 `main` 에 push 하고, 자동 bump 역시 같은 검사를 다시 거친다.
 
 **외부 Helm 차트는 풀어서 커밋.** 남이 만든 Helm 차트를 쓸 때는 `scripts/render.sh` 로 일반 YAML 로 렌더링한 결과를 커밋한다. 리뷰할 때 실제로 배포될 내용이 그대로 보이고, 위의 규칙 검사도 똑같이 적용된다. 지금까지는 모든 앱을 직접 쓴 매니페스트로 올려서 이 길을 실제로 쓴 적은 없다.
 
@@ -58,8 +62,12 @@ flowchart LR
 
 ## 결과
 
-- 지금(12-12) Argo CD 앱 21개가 모두 Synced / Healthy 다. 처음 9개에서 시작해 폴더를 더하는 것만으로 24개까지 늘었고, 폴더를 지우는 것으로 셋이 줄었다. 그동안 homelab 의 ApplicationSet 은 고치지 않았다.
-- 커밋 259개 가운데 96개가 소스 저장소 CI 가 올린 자동 갱신이다. `chore(agent mcp-loki mcp-prometheus mcp-runbook): 이미지 갱신 619f9b3` 처럼 공통 라이브러리가 바뀌면 이미지 여러 개가 한 커밋으로 같이 올라온다. 커밋 제목 끝의 해시는 소스 저장소의 커밋이라, 어떤 코드 변경이 배포됐는지 바로 따라갈 수 있다.
+- Argo CD 앱은 21개다(12-12 확인 때 모두 Synced / Healthy). 처음 9개에서 시작해 폴더를 더하는 것만으로 24개까지 늘었고, 폴더를 지우는 것으로 셋이 줄었다. 그동안 homelab 의 ApplicationSet 은 고치지 않았다.
+- 12-14 까지 `main` 커밋 330개 가운데 124개가 소스 저장소 CI 가 올린 자동 갱신이다. `chore(agent mcp-loki mcp-prometheus mcp-runbook): 이미지 갱신 619f9b3` 처럼 공통 라이브러리가 바뀌면 이미지 여러 개가 한 커밋으로 같이 올라온다. 커밋 제목 끝의 해시는 소스 저장소의 커밋이라, 어떤 코드 변경이 배포됐는지 바로 따라갈 수 있다.
+
+![main 커밋의 주체](images/deploy-commit-authors.png)
+
+*GitHub App 커밋 셋은 모델 v14·v17 승격과 수정안 PR #27 이다. 사람 커밋에는 머지 커밋이 들어 있다.*
 - 자체 이미지는 전부 cosign 서명 검증을 지나 배포됐고, 12-03 에 클러스터 쪽 검사를 거절로 올릴 때 위반은 0 이었다.
 
 ## 겪은 문제
@@ -67,6 +75,8 @@ flowchart LR
 **정상 파일이 규칙 위반으로 잡혔다.** 한 파일에 매니페스트 여러 개를 `---` 로 이어 둔 경우, 검사가 모든 문서를 한 줄로 합쳐서 읽는 바람에 여러 문서의 값이 섞여 오탐이 났다. 원인은 `yq ea`(모든 문서를 합쳐서 평가)를 쓴 것이었다. `yq e`(문서마다 따로 평가)로 바꿨고, 일부러 규칙을 어긴 파일을 넣어 위반은 여전히 잡히는지 확인했다.
 
 **digest 정책을 거절로 올린 날 DB 가 11분 멈췄다 (12-03).** aiops PostgreSQL 에 백업 플러그인을 켰더니, 플러그인이 DB 파드에 넣는 사이드카 이미지가 태그뿐이라 Kyverno 의 digest 정책에 걸려 파드가 만들어지지 않았다. 매니페스트의 dry-run 은 통과했는데, 파드는 오퍼레이터가 나중에 만들기 때문에 검사가 그때 일어났다. 다른 네임스페이스에서 같은 사이드카가 잘 돌던 것만 보고 괜찮다고 여긴 것이 원인이다. 이 저장소에 직접 적지 않는 이미지(오퍼레이터가 넣는 사이드카, init)도 미리 찾아 digest 를 확인하고, 파드 모양으로 서버 dry-run 을 해 본 뒤 적용한다. 자세한 경과는 [aiops PostgreSQL](aiops-PostgreSQL).
+
+**우리 규칙이 우리 변경을 잡았다 (12-13, 12-14).** 수정안 루프의 dry-run 권한을 demo 에 줄 때 처음에는 homelab 의 ClusterRole 을 RoleBinding 으로 묶었고, "RoleBinding 은 Role 만" 검사에 걸렸다. 같은 내용의 Role 을 demo 에 두었다. 다음 날에는 chat-gateway 연결 목록에 적은 이미지 이름(`ghcr.io/uheejoon/kube-chatops/demo-app`)을 digest 검사가 digest 없는 이미지로 읽었다. 검사는 파일 종류를 보지 않고 문자열을 찾는다. 이름에서 레지스트리를 뺐다. 두 번 모두 검사를 풀지 않고 변경을 규칙에 맞췄다.
 
 **push 했는데 CI 가 돌지 않았다 (12-03).** `main` 에 올린 커밋의 push 이벤트가 GitHub Actions 에 오지 않아 승격이 멈춰 있었다. 빈 커밋을 하나 더 올려 다시 돌렸다. 승격이 CI 에 달려 있으니, push 뒤에는 CI 가 시작됐는지까지 본다.
 

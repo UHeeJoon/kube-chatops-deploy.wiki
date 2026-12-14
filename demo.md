@@ -1,7 +1,7 @@
 # demo
 
 > AI 가 조사할 "장애 현장". 일부러 느려지거나 에러를 내거나 메모리가 새는 주문 API 와, 여기에 쉬지 않고 요청을 보내는 부하 생성기.
-> 기간 11-25, 12-05 보강 · Kubernetes, NetworkPolicy, Prometheus ServiceMonitor · 경로 `demo/demo-app/`, `demo/load-gen/`
+> 기간 11-25, 12-05·12-14 보강 · Kubernetes, NetworkPolicy, Prometheus ServiceMonitor · 경로 `demo/demo-app/`, `demo/load-gen/`
 
 ## 풀려는 문제
 
@@ -33,7 +33,7 @@ flowchart LR
 
 **노드마다 하나씩, 두 개 띄움.** demo-app 은 replica 2개로 두었다. 클러스터 노드 두 대에 하나씩 올라가 있다.
 
-**메모리 한도를 일부러 낮게.** demo-app 의 메모리 한도는 256Mi 다. 메모리 누수 장애를 켜면 이 한도를 넘어 쿠버네티스가 파드를 강제로 종료한다(OOMKilled). 실제 운영에서 자주 보는 장애를 그대로 재현하려고 넉넉하게 잡지 않았다.
+**메모리 한도를 일부러 낮게.** 메모리 누수 장애를 켜면 한도를 넘어 쿠버네티스가 파드를 강제로 종료한다(OOMKilled). 실제 운영에서 자주 보는 장애를 그대로 재현하려고 넉넉하게 잡지 않았다. 처음 한도는 256Mi 였다. 12-14 수정안 루프 운영 시험에서 한도를 평소 사용량(약 35Mi)보다 작은 24Mi 로 낮춰 설정 장애를 만들었고, 에이전트의 수정안 PR(#27)이 병합되어 지금은 요청 48Mi, 한도 96Mi 다. 이 경과는 [수정안 배포 권한](수정안-배포-권한)에 있다.
 
 **메트릭 수집 등록.** ServiceMonitor 는 "이 서비스의 이 포트에서 메트릭을 긁어 가라" 고 Prometheus 에 알려 주는 설정이다. demo-app 은 15초, load-gen 은 30초마다 수집한다. 에이전트가 보는 에러율과 응답 시간이 여기서 나온다.
 
@@ -50,9 +50,11 @@ flowchart LR
 ## 결과
 
 - 배포 후 메트릭 수집이 바로 시작됐다. 평소 상태는 약 7 rps, 응답 시간 p95 약 10ms 였다.
-- 11-26 기준 demo-app 2개는 kube-master 와 kube-worker 에 하나씩, load-gen 1개가 떠 있었다. 지금은 여기에 waf 2개, attack-lab 3개, 3시간마다 공격을 하는 attack-runner 가 더해져 demo 의 Argo CD 앱은 8개다. 이 앱들이 매일 실제 공격과 장애를 만들어 조사 파이프라인 전체를 돌린다([demo 보안](demo-보안)).
+- 11-26 기준 demo-app 2개는 kube-master 와 kube-worker 에 하나씩, load-gen 1개가 떠 있었다. 지금은 여기에 waf 2개, attack-lab 3개, 시험 공격 CronJob attack-runner(12-14 부터 멈춤)가 더해져 demo 의 Argo CD 앱은 8개다. 12-05 ~ 12-14 동안 이 앱들이 3시간마다 실제 공격과 장애를 만들어 조사 파이프라인 전체를 돌렸다([demo 보안](demo-보안)).
 - 이 앱에 에러 30%, 지연 800ms 를 넣고 에이전트에게 조사시킨 결과는 [kube-chatops 위키의 에이전트](https://github.com/UHeeJoon/kube-chatops/wiki/에이전트) 페이지에 있다.
 - 보안 확인: `demo` 네임스페이스에서는 `mcp`, `aiops` 의 에이전트와 MCP 서버에 접근할 수 없다. 장애 현장이 조사 도구를 건드리지 못하게 한 것이다.
+
+- 12-14 에는 수정안 루프의 시험장이 됐다. 메모리 한도 24Mi 로 낸 OOM 재시작을 에이전트가 조사하고, 한도를 고친 수정안이 사람의 병합을 거쳐 배포된 뒤 30분 동안 재시작이 없어 "개선됨" 으로 끝났다.
 
 ## 기술 선택
 
